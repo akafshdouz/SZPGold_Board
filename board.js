@@ -378,8 +378,8 @@ function handleInstantMolten(src, m) {
 // رندسازی عین دنیز گلد برای هر دو منبع: خرید سقف و فروش کف به ۱۰۰۰ ریال
 function setPrice(st, keyBuy, keySell, buyVal, sellVal, buyStatus, sellStatus) {
   // گرد کردن به ۱۰۰۰ ریال (مثل قبل)
-  let buyRound = buyVal > 0 ? Math.ceil(buyVal / 1000.0) * 1000 : 0;
-  let sellRound = sellVal > 0 ? Math.floor(sellVal / 1000.0) * 1000 : 0;
+  let buyRound = buyVal > 0 ? Math.ceil(buyVal / 10000.0) * 10000 : 0;
+  let sellRound = sellVal > 0 ? Math.floor(sellVal / 10000.0) * 10000 : 0;
 
   const changed =
     st.rawPrices[keyBuy] !== buyRound ||
