@@ -716,6 +716,19 @@ header {
       </div>
     </div>
 
+    <div style="margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 10px;">
+      <div style="font-weight: bold; color: #dfb76c; font-size: 13px; margin-bottom: 6px;">🛡️ نگهبان قیمت (بدون آژیر):</div>
+      <div style="display: flex; gap: 10px; align-items: center; margin-bottom: 4px;">
+        <span style="width: 210px; font-size:12px; font-weight:bold; color:#7f8c8d;">حداکثر اختلاف قیمت خرید (ریال):</span>
+        <input type="text" id="cfg-wd-spread" placeholder="خالی = غیرفعال" class="input-premium">
+      </div>
+      <div style="display: flex; gap: 10px; align-items: center;">
+        <span style="width: 210px; font-size:12px; font-weight:bold; color:#7f8c8d;">ثابت ماندن قیمت منبع فعلی (دقیقه):</span>
+        <input type="text" id="cfg-wd-stale" placeholder="۵" class="input-premium">
+      </div>
+      <div style="font-size: 11px; color: #95a5a6; margin-top: 4px;">اگر اختلاف خرید مثقال دنیز و هاشمی از حد بالا برود و منبع مشکوک به‌روز نشود، معاملات آن منبع غیرفعال می‌شود. اختلاف خالی باشد فقط پشتیبان «هر دو ثابت» (۶۰ دقیقه) کار می‌کند.</div>
+    </div>
+
     <div style="display: flex; gap: 10px; margin-top: 15px;">
       <button id="btn-save-config" style="flex: 1; padding: 10px; background: #27ae60; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold;">ذخیره تنظیمات سیستم</button>
       <button id="btn-close-config" style="flex: 1; padding: 10px; background: #c0392b; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: bold;">انصراف</button>
