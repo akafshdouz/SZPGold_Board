@@ -10,7 +10,8 @@ const SOURCES = {
     logo: 'logo-deniz.png',
     wsUrl: 'wss://pusher.goldab.ir:443/app/app-key?protocol=7&client=js&version=8.6.0&flash=false',
     channel: 'deniz.app',
-    moltenTitle: 'آبشده نقدی 24 ساعت', // مثقال ۱۸
+    moltenTitle: 'آبشده نقدی', // مثقال ۱۸ — عنوان فعلی؛ گلداب دو بار عوضش کرد («آبشده نقدی 24 ساعت» ← «آبشده نقدی جابجایی شنبه» ← «آبشده نقدی»)
+    moltenAliases: ['آبشده نقدی 24 ساعت', 'آبشده نقدی جابجایی شنبه'], // عنوان‌های قبلی مثقال
     coinTitles: {
       f: ['تمام امامی86', 'تمام امامی۸۶'],
       h: ['نیم امامی86', 'نیم امامی۸۶'],
@@ -25,6 +26,7 @@ const SOURCES = {
     wsUrl: 'wss://pusher.goldab.ir:443/app/app-key?protocol=7&client=js&version=8.5.0&flash=false',
     channel: 'hasheminik.app',
     moltenTitle: 'نقدی 24', // مثقال ۱۸ (معادل آبشده ۲۴)
+    moltenAliases: [],
     coinTitles: {
       f: ['تمام سکه طرح جدید'],
       h: ['نیم بهار آزادی'],
@@ -34,10 +36,15 @@ const SOURCES = {
   }
 };
 
+// گرم ۱۸ عیار دیگر از فید خوانده نمی‌شود؛ همیشه از مثقال مشتق می‌شود (÷ ۴٫۳۳۱۸) — عین تابلوی صندوق.
+// پس «گرم طلا» در نقشه نیست و گرم در شاخه مثقال ساخته می‌شود.
+const GRAM_DIVISOR = 4.3318;
+
 // نگاشت title به کلید داخلی، برای هر منبع جدا ساخته می‌شود
 function buildTitleMaps(src) {
-  const molten = { 'گرم طلا': { buy: 'g_buy', sell: 'g_sell' } };
+  const molten = {};
   molten[src.moltenTitle] = { buy: 'm_buy', sell: 'm_sell' };
+  (src.moltenAliases || []).forEach(t => { molten[t] = { buy: 'm_buy', sell: 'm_sell' }; });
   const coin = {};
   ['f', 'h', 'q'].forEach(prefix => {
     src.coinTitles[prefix].forEach(title => {
@@ -47,6 +54,16 @@ function buildTitleMaps(src) {
   return { molten, coin };
 }
 Object.values(SOURCES).forEach(src => { src.maps = buildTitleMaps(src); });
+
+// عنوان مثقال دنیز ممکن است دوباره عوض شود؛ هر عنوانی که با «آبشده نقدی» شروع شود مثقال است (فقط دنیز).
+function resolveMoltenMap(src, title) {
+  const map = src.maps.molten[title];
+  if (map) return map;
+  if (src.id === 'deniz' && typeof title === 'string' && title.startsWith('آبشده نقدی')) {
+    return { buy: 'm_buy', sell: 'm_sell' };
+  }
+  return undefined;
+}
 
 function freshState() {
   return {
@@ -62,7 +79,10 @@ function freshState() {
     socket: null,
     pingInterval: null,
     firstRealDataReceived: false,
-    lastUpdateTs: 0
+    lastUpdateTs: 0,
+    lastChangeDate: null, // تاریخ تهرانی آخرین تغییر شناخته‌شده (برای مسلح شدن نگهبان در روز جاری)
+    watchdogFired: false,
+    watchdogReason: ''
   };
 }
 const states = { deniz: freshState(), hashemi: freshState() };
@@ -78,6 +98,13 @@ function defaultCommissions() {
   };
 }
 const commissions = { deniz: defaultCommissions(), hashemi: defaultCommissions() };
+
+// ===== نگهبان قیمت (آستانه اختلاف + کهنگی) — بدون آژیر؛ فقط «معاملات غیرفعال» =====
+const WATCHDOG_BOTH_FROZEN_MINUTES = 60; // اگر هیچ منبعی ۶۰ دقیقه به‌روز نشد → غیرفعال
+const watchdog = {
+  maxSpreadRial: '', // خالی = قانون اختلاف غیرفعال (فقط پشتیبان «هر دو ثابت» کار می‌کند)
+  staleMinutes: { deniz: 5, hashemi: 5 } // حداکثر زمان ثابت ماندن قیمت هر منبع (دقیقه)
+};
 
 let currentSource = 'deniz';
 let currentSizes = { lgTitle: 7.0, lgPrice: 10.5, mqTitle: 6.0, mqPrice: 9.0, smTitle: 3.2, smPrice: 5.0 };
@@ -148,6 +175,7 @@ setInterval(async () => {
     ghDot.style.boxShadow = githubConnected ? '0 0 14px #2ed573' : '0 0 14px #ff4757';
   }
 
+  checkWatchdog();
   renderCalculatedPrices();
   calculatePassedTime();
 }, 5000);
@@ -272,6 +300,7 @@ function connectSource(src) {
         if (pricingChanged) {
           if (!st.firstRealDataReceived) st.firstRealDataReceived = true;
           st.lastUpdateTs = Date.now();
+          st.lastChangeDate = tehranDateStr();
           if (src.id === currentSource) {
             calculatePassedTime();
             renderCalculatedPrices();
@@ -288,6 +317,7 @@ function connectSource(src) {
           if (changed) {
             if (!st.firstRealDataReceived) st.firstRealDataReceived = true;
             st.lastUpdateTs = Date.now();
+            st.lastChangeDate = tehranDateStr();
             if (src.id === currentSource) {
               calculatePassedTime();
               renderCalculatedPrices();
@@ -320,7 +350,7 @@ function handleHomeData(src, features, msgData) {
   // ۲. آیتم‌های طلا (آبشده/مثقال، گرم)
   const moltenItems = features.molten || [];
   moltenItems.forEach(item => {
-    const map = src.maps.molten[item.title];
+    const map = resolveMoltenMap(src, item.title);
     if (!map) return; // ناشناس، نادیده بگیر
 
     // قیمت به ریال مستقیم از سرور
@@ -329,15 +359,15 @@ function handleHomeData(src, features, msgData) {
     let b_stat = (item.buy_status === 1 || item.buy_status === true) ? 1 : 0;
     let s_stat = (item.sell_status === 1 || item.sell_status === true) ? 1 : 0;
 
-    // فقط برای «گرم طلا» از gheram استفاده کن (خودِ buy_price هم بر حسب گرمه)
-    // برای مثقال buy_price بر حسب مثقاله و نباید دستکاری بشه
-    if (item.title === "گرم طلا" && (item.buy_price_gheram !== undefined || item.sell_price_gheram !== undefined)) {
-      p_buy = parseFloat(item.buy_price_gheram) || p_buy;
-      p_sell = parseFloat(item.sell_price_gheram) || p_sell;
-    }
-
     if (setPrice(st, map.buy, map.sell, p_buy, p_sell, b_stat, s_stat)) {
       priceChanged = true;
+    }
+
+    // گرم ۱۸ عیار از مثقال مشتق می‌شود (فید دیگر «گرم طلا» نمی‌فرستد)؛ رند خرید به بالا / فروش به پایین
+    if (map.buy === 'm_buy') {
+      if (setPrice(st, 'g_buy', 'g_sell', p_buy / GRAM_DIVISOR, p_sell / GRAM_DIVISOR, b_stat, s_stat)) {
+        priceChanged = true;
+      }
     }
   });
 
@@ -363,7 +393,7 @@ function handleHomeData(src, features, msgData) {
 // پردازش پکت instant_molten_price_updated (لحظه‌ای - فقط گرم)
 function handleInstantMolten(src, m) {
   const st = states[src.id];
-  const map = src.maps.molten[m.title];
+  const map = resolveMoltenMap(src, m.title);
   if (!map) return false;
 
   let p_buy = parseFloat(m.buy_price) || 0;
@@ -371,13 +401,17 @@ function handleInstantMolten(src, m) {
   let b_stat = (m.buy_status === 1 || m.buy_status === true) ? 1 : 0;
   let s_stat = (m.sell_status === 1 || m.sell_status === true) ? 1 : 0;
 
-  return setPrice(st, map.buy, map.sell, p_buy, p_sell, b_stat, s_stat);
+  let changed = setPrice(st, map.buy, map.sell, p_buy, p_sell, b_stat, s_stat);
+  if (map.buy === 'm_buy') {
+    if (setPrice(st, 'g_buy', 'g_sell', p_buy / GRAM_DIVISOR, p_sell / GRAM_DIVISOR, b_stat, s_stat)) changed = true;
+  }
+  return changed;
 }
 
 // تنظیم قیمت + وضعیت، برگشت true اگه تغییر کرده
-// رندسازی عین دنیز گلد برای هر دو منبع: خرید سقف و فروش کف به ۱۰۰۰ ریال
+// رندسازی ۴ رقمی: خرید سقف و فروش کف به ۱۰۰۰۰ ریال (خرید به بالا، فروش به پایین)
 function setPrice(st, keyBuy, keySell, buyVal, sellVal, buyStatus, sellStatus) {
-  // گرد کردن به ۱۰۰۰ ریال (مثل قبل)
+  // گرد کردن به ۱۰۰۰۰ ریال
   let buyRound = buyVal > 0 ? Math.ceil(buyVal / 10000.0) * 10000 : 0;
   let sellRound = sellVal > 0 ? Math.floor(sellVal / 10000.0) * 10000 : 0;
 
@@ -400,6 +434,71 @@ function setPrice(st, keyBuy, keySell, buyVal, sellVal, buyStatus, sellStatus) {
     return true;
   }
   return false;
+}
+
+// ===== نگهبان قیمت: ساعت بازار، مسلح شدن، و قانون کهنگی =====
+function tehranParts() {
+  const parts = {};
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hour12: false })
+    .formatToParts(new Date()).forEach(p => { parts[p.type] = p.value; });
+  return parts;
+}
+function tehranDateStr() {
+  const p = tehranParts();
+  return p.year + '-' + p.month + '-' + p.day;
+}
+function inMarketHours() {
+  const p = tehranParts();
+  if (p.weekday === 'Fri') return false; // جمعه تعطیل
+  const h = parseInt(p.hour, 10);
+  return h >= 11 && h < 20; // ۱۱ تا ۲۰ به وقت تهران
+}
+function watchdogArmed() {
+  // روز تعطیل هیچ منبعی حرکت نمی‌کند، پس هشدار کاذب نمی‌دهد؛
+  // اگر گلداب شبانه عنوانی را عوض کند، منبع دیگر امروز تغییر می‌کند و نگهبان مسلح می‌شود.
+  const today = tehranDateStr();
+  return states.deniz.lastChangeDate === today || states.hashemi.lastChangeDate === today;
+}
+
+function checkWatchdog() {
+  if (!inMarketHours() || !watchdogArmed()) {
+    ['deniz', 'hashemi'].forEach(id => {
+      if (states[id].watchdogFired) { states[id].watchdogFired = false; states[id].watchdogReason = ''; }
+    });
+    return;
+  }
+  const now = Date.now();
+  const d = states.deniz, h = states.hashemi;
+  const ms = parseInt(watchdog.maxSpreadRial, 10);
+  const maxSpread = isNaN(ms) ? null : ms;
+  // اختلاف خرید مثقال دو منبع — فقط وقتی هر دو تا حالا قیمت مثقال گرفته‌اند
+  const spread = (d.priceEverReceived.m && h.priceEverReceived.m)
+    ? Math.abs(d.rawPrices.m_buy - h.rawPrices.m_buy) : null;
+
+  ['deniz', 'hashemi'].forEach(id => {
+    const st = states[id];
+    let fire = null;
+    // قانون کهنگی: اول اختلاف قیمت، بعد سکوت منبع مشکوک — هر دو باید برقرار باشند
+    if (maxSpread !== null && spread !== null && spread > maxSpread
+        && st.lastUpdateTs > 0 && (now - st.lastUpdateTs) > watchdog.staleMinutes[id] * 60000
+        && st.marketStatus.molten) {
+      fire = 'اختلاف قیمت و عدم به‌روزرسانی ' + (id === 'deniz' ? 'دنیز' : 'هاشمی');
+    }
+    // پشتیبان هر دو فریز: هیچ منبعی ۶۰ دقیقه به‌روز نشد
+    else if (d.lastUpdateTs > 0 && h.lastUpdateTs > 0
+        && (now - d.lastUpdateTs) > WATCHDOG_BOTH_FROZEN_MINUTES * 60000
+        && (now - h.lastUpdateTs) > WATCHDOG_BOTH_FROZEN_MINUTES * 60000) {
+      fire = 'هر دو منبع ثابت مانده‌اند';
+    }
+    if (fire) {
+      st.watchdogFired = true;
+      st.watchdogReason = fire;
+    } else if (st.watchdogFired) {
+      // بازیابی: منبع دوباره زنده شد → معاملات خودکار فعال می‌شود
+      st.watchdogFired = false;
+      st.watchdogReason = '';
+    }
+  });
 }
 
 // نمایش/مخفی کردن overlay بازار بسته (منبع فعلی)
@@ -436,8 +535,9 @@ function renderCalculatedPrices() {
   };
 
   const isAnyNetworkDown = !navigator.onLine || !st.serverConnected;
-  const goldClosed = !st.marketStatus.molten;
-  const coinClosed = !st.marketStatus.coin;
+  const goldClosed = !st.marketStatus.molten || st.watchdogFired;
+  const coinClosed = !st.marketStatus.coin || st.watchdogFired;
+  processMarketStatus(goldClosed, coinClosed);
 
   // قیمت نهایی = قیمت خام + کمیسیون منبع فعلی
   // اگه: شبکه قطع، بازار بسته، آیتم بسته، هنوز قیمتی نیومده، یا قیمت ۰ → "---"
@@ -483,6 +583,11 @@ function calculatePassedTime() {
 
   if (!st.serverConnected || !st.socket || st.socket.readyState !== WebSocket.OPEN) {
     timerElement.innerHTML = `آخرین بروزرسانی قیمت‌ها: <span style="color: #ff471a !important; text-shadow: 0 0 10px rgba(255, 71, 26, 0.5);">قطعی سرور سوکت</span>`;
+    return;
+  }
+
+  if (st.watchdogFired) {
+    timerElement.innerHTML = `توقف معاملات — علت: <span style="color: #ff471a !important; text-shadow: 0 0 10px rgba(255, 71, 26, 0.5);">${st.watchdogReason}</span>`;
     return;
   }
 
@@ -635,6 +740,10 @@ function initSettingsSystem() {
     document.getElementById('cfg-h-sell').value = comm.h_sell;
     document.getElementById('cfg-q-buy').value = comm.q_buy;
     document.getElementById('cfg-q-sell').value = comm.q_sell;
+    const wdSpread = document.getElementById('cfg-wd-spread');
+    if (wdSpread) wdSpread.value = watchdog.maxSpreadRial;
+    const wdStale = document.getElementById('cfg-wd-stale');
+    if (wdStale) wdStale.value = watchdog.staleMinutes[currentSource];
     const settingsName = document.getElementById('settings-source-name');
     if (settingsName) settingsName.innerText = SOURCES[currentSource].label;
     panel.style.display = panel.style.display === 'block' ? 'none' : 'block';
@@ -660,6 +769,21 @@ function initSettingsSystem() {
 
       // کمیسیون فقط برای منبع فعلی ذخیره می‌شود
       localStorage.setItem('szp_commissions_' + currentSource, JSON.stringify(comm));
+
+      // نگهبان قیمت: اختلاف سراسری، کهنگی برای منبع فعلی
+      const wdSpreadEl = document.getElementById('cfg-wd-spread');
+      if (wdSpreadEl) {
+        watchdog.maxSpreadRial = wdSpreadEl.value.trim();
+        localStorage.setItem('szp_watchdog_max_spread', watchdog.maxSpreadRial);
+      }
+      const wdStaleEl = document.getElementById('cfg-wd-stale');
+      if (wdStaleEl) {
+        let v = parseInt(wdStaleEl.value, 10);
+        if (isNaN(v) || v < 1) v = 5;
+        watchdog.staleMinutes[currentSource] = v;
+        localStorage.setItem('szp_watchdog_stale_' + currentSource, String(v));
+      }
+
       localStorage.setItem('szp_sizes', JSON.stringify(currentSizes));
 
       panel.style.display = 'none';
@@ -723,6 +847,16 @@ function loadSavedConfig() {
   } else {
     localStorage.setItem('szp_sizes', JSON.stringify(currentSizes));
   }
+
+  // نگهبان قیمت
+  const savedSpread = localStorage.getItem('szp_watchdog_max_spread');
+  watchdog.maxSpreadRial = (savedSpread === null) ? '' : savedSpread;
+  ['deniz', 'hashemi'].forEach(id => {
+    const savedStale = localStorage.getItem('szp_watchdog_stale_' + id);
+    const v = parseInt(savedStale || '', 10);
+    watchdog.staleMinutes[id] = (savedStale === null || isNaN(v) || v < 1) ? 5 : v;
+  });
+
   Object.keys(currentSizes).forEach(k => applySizeToUi(k, 0));
 }
 
