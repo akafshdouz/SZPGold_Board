@@ -12,6 +12,10 @@ const SOURCES = {
     channel: 'deniz.app',
     moltenTitle: 'آبشده نقدی', // مثقال ۱۸ — عنوان فعلی؛ گلداب دو بار عوضش کرد («آبشده نقدی 24 ساعت» ← «آبشده نقدی جابجایی شنبه» ← «آبشده نقدی»)
     moltenAliases: ['آبشده نقدی 24 ساعت', 'آبشده نقدی جابجایی شنبه'], // عنوان‌های قبلی مثقال
+    // شناسه‌های عددی ثابت (پروب مستقیم ۲۰۲۶-۱۲-۱۰): مثقال همیشه ۱ است؛
+    // ردیف کهنه‌ی هم‌عنوان «آبشده نقدی» شناسه‌ی ۲ دارد و هرگز مثقال نیست.
+    moltenId: 1,
+    coinIds: { f: 5, h: 7, q: 9 }, // تمام امامی86، نیم سکه86، ربع سکه86
     coinTitles: {
       f: ['تمام امامی86', 'تمام امامی۸۶'],
       h: ['نیم امامی86', 'نیم امامی۸۶'],
@@ -27,6 +31,8 @@ const SOURCES = {
     channel: 'hasheminik.app',
     moltenTitle: 'نقدی 24', // مثقال ۱۸ (معادل آبشده ۲۴)
     moltenAliases: [],
+    moltenId: 1, // مثقال — مثل دنیز (پروب مستقیم ۲۰۲۶-۱۲-۱۰)
+    coinIds: { f: 17, h: 18, q: 19 }, // تمام/نیم/ربع سکه
     coinTitles: {
       f: ['تمام سکه طرح جدید'],
       h: ['نیم بهار آزادی'],
@@ -63,6 +69,118 @@ function resolveMoltenMap(src, title) {
     return { buy: 'm_buy', sell: 'm_sell' };
   }
   return undefined;
+}
+
+// شناسه عددی یک آیتم — عدد صحیح یا رشته‌ی عددی؛ بقیه → undefined (یعنی شناسه ندارد).
+function toIdNumber(raw) {
+  if (typeof raw === 'number' && Number.isInteger(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw);
+    if (Number.isInteger(n)) return n;
+  }
+  return undefined;
+}
+
+// نگاشت شناسه عددی به کلید داخلی (پروب مستقیم ۲۰۲۶-۱۲-۱۰):
+// مثقال هر دو منبع ۱؛ سکه‌های دنیز ۵/۷/۹، سکه‌های هاشمی ۱۷/۱۸/۱۹.
+function resolveIdMap(src, id) {
+  if (id === src.moltenId) return { buy: 'm_buy', sell: 'm_sell' };
+  if (id === src.coinIds.f) return { buy: 'f_buy', sell: 'f_sell' };
+  if (id === src.coinIds.h) return { buy: 'h_buy', sell: 'h_sell' };
+  if (id === src.coinIds.q) return { buy: 'q_buy', sell: 'q_sell' };
+  return undefined;
+}
+
+// نگاشت یک آیتم به کلید داخلی — اول شناسه عددی، بعد عنوان.
+// اگر آیتم شناسه عددی دارد، شناسه هویت آن است: شناسه‌ی ناشناس یعنی کالای ناشناس
+// و عنوانش خوانده نمی‌شود (ردیف کهنه‌ی دنیز id=2 با همین عنوان «آبشده نقدی» نمونه‌اش است).
+// عنوان فقط وقتی خوانده می‌شود که آیتم اصلاً شناسه نداشته باشد.
+function resolveItemMap(src, item) {
+  const id = toIdNumber(item.id);
+  if (id !== undefined) return resolveIdMap(src, id);
+  return resolveMoltenMap(src, item.title) || src.maps.coin[item.title];
+}
+
+// پرچم معامله (مثل سرور): true/1 → باز، false/0 → بسته، غیره/غایب → بدون تغییر.
+// top-level اول، بعد features_data (برای prices_updated فقط top-level هست).
+function readTradeFlag(data, features, key) {
+  const v = (data && data[key] !== undefined) ? data[key] : (features ? features[key] : undefined);
+  if (v === true || v === 1) return true;
+  if (v === false || v === 0) return false;
+  return undefined;
+}
+
+// امتیاز زنده بودن یک آیتم: چند طرفش باز است (buy_status + sell_status)
+function liveScore(item) {
+  const s = v => (v === 1 || v === true) ? 1 : 0;
+  return s(item.buy_status) + s(item.sell_status);
+}
+
+// حذف تکراری‌ها بر اساس عنوان در یک پکت (۲۰۲۶-۱۲-۱۰: گلداب عنوان مثقال دنیز را
+// دو بار می‌فرستد — اول زنده، بعد کهنه با وضعیت ۰/۰). زنده‌ترین کپی می‌برد؛
+// تساوی → اولین کپی می‌ماند، پس پکت تماماً-۰ به ردیف اول می‌رسد و تابلو درست «---» نشان می‌دهد.
+// آیتم بدون عنوان رشته‌ای دست‌نخورده می‌ماند.
+function dedupItems(items) {
+  const best = new Map();
+  const out = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const title = typeof item.title === 'string' ? item.title : '';
+    if (title === '') { out.push(item); continue; }
+    const score = liveScore(item);
+    const prev = best.get(title);
+    if (!prev) {
+      best.set(title, { item, score });
+      out.push(item);
+    } else if (score > prev.score) {
+      // کپی زنده‌تر جای قبلی را می‌گیرد و جایش را نگه می‌دارد.
+      const idx = out.indexOf(prev.item);
+      if (idx >= 0) out[idx] = item;
+      best.set(title, { item, score });
+    }
+    // score <= prev.score: کپی قبلی می‌ماند (تساوی → اولین کپی).
+  }
+  return out;
+}
+
+// اعمال پرچم‌های وضعیت بازار از یک پکت؛ غایب → بدون تغییر. true یعنی تغییر.
+function applyMarketFlags(src, st, msgData, features) {
+  const moltenFlag = readTradeFlag(msgData, features, 'molten_trade_status');
+  const coinFlag = readTradeFlag(msgData, features, 'coin_trade_status');
+  let changed = false;
+  if (moltenFlag !== undefined && st.marketStatus.molten !== moltenFlag) {
+    st.marketStatus.molten = moltenFlag;
+    changed = true;
+  }
+  if (coinFlag !== undefined && st.marketStatus.coin !== coinFlag) {
+    st.marketStatus.coin = coinFlag;
+    changed = true;
+  }
+  if (changed && src.id === currentSource) {
+    processMarketStatus(!st.marketStatus.molten, !st.marketStatus.coin);
+  }
+  return changed;
+}
+
+// اعمال یک آیتم فید روی وضعیت منبع — مسیر مشترک home_data و prices_updated.
+// گرم ۱۸ از مثقال مشتق می‌شود؛ «گرم طلا» خوانده نمی‌شود. ناشناس نادیده گرفته می‌شود.
+// شناسایی اول با شناسه عددی است؛ عنوان فقط برای آیتم بدون شناسه خوانده می‌شود.
+function applyBoardItem(src, st, item) {
+  if (!item || typeof item !== 'object' || !item.title) return false;
+  if (item.title === 'گرم طلا') return false;
+  const p_buy = parseFloat(item.buy_price) || 0;
+  const p_sell = parseFloat(item.sell_price) || 0;
+  const b_stat = (item.buy_status === 1 || item.buy_status === true) ? 1 : 0;
+  const s_stat = (item.sell_status === 1 || item.sell_status === true) ? 1 : 0;
+
+  // اول شناسه عددی، بعد عنوان (عنوان فقط برای پکت‌های بدون شناسه).
+  const map = resolveItemMap(src, item);
+  if (!map) return false;
+  let changed = setPrice(st, map.buy, map.sell, p_buy, p_sell, b_stat, s_stat);
+  if (map.buy === 'm_buy') {
+    if (setPrice(st, 'g_buy', 'g_sell', p_buy / GRAM_DIVISOR, p_sell / GRAM_DIVISOR, b_stat, s_stat)) changed = true;
+  }
+  return changed;
 }
 
 function freshState() {
@@ -308,7 +426,22 @@ function connectSource(src) {
         }
       }
 
-      // === پکت ۲: instant_molten_price_updated (قیمت لحظه‌ای گرم طلا) ===
+      // === پکت ۲: prices_updated (هاشمی نیک از ۲۰۲۶-۱۲-۱۰ به‌جای home_data) ===
+      else if (p_type === "prices_updated") {
+        addSocketLog(`[${src.label}] Received Event: prices_updated`, "info");
+        const pricingChanged = handlePricesUpdated(src, msg.data);
+        if (pricingChanged) {
+          if (!st.firstRealDataReceived) st.firstRealDataReceived = true;
+          st.lastUpdateTs = Date.now();
+          st.lastChangeDate = tehranDateStr();
+          if (src.id === currentSource) {
+            calculatePassedTime();
+            renderCalculatedPrices();
+          }
+        }
+      }
+
+      // === پکت ۳: instant_molten_price_updated (قیمت لحظه‌ای گرم طلا) ===
       else if (p_type === "instant_molten_price_updated") {
         addSocketLog(`[${src.label}] Received Event: instant_molten_price_updated`, "success");
         const m = msg.data?.molten;
@@ -329,62 +462,37 @@ function connectSource(src) {
   };
 }
 
-// پردازش پکت home_data
+// پردازش پکت home_data — آیتم‌ها اول بر اساس عنوان حذف تکراری می‌شوند
+// (زنده‌ترین کپی می‌برد) و بعد از مسیر مشترک اعمال می‌شوند.
 function handleHomeData(src, features, msgData) {
   const st = states[src.id];
   let priceChanged = false;
 
-  // ۱. وضعیت کلی بازار — دفاعی: هم top-level هم features_data رو چک کن
-  const moltenOpen = (features.molten_trade_status === true || features.molten_trade_status === 1)
-                  || (msgData?.molten_trade_status === true || msgData?.molten_trade_status === 1);
-  const coinOpen = (features.coin_trade_status === true || features.coin_trade_status === 1)
-                || (msgData?.coin_trade_status === true || msgData?.coin_trade_status === 1);
+  // ۱. وضعیت کلی بازار
+  if (applyMarketFlags(src, st, msgData, features)) priceChanged = true;
 
-  if (st.marketStatus.molten !== moltenOpen || st.marketStatus.coin !== coinOpen) {
-    st.marketStatus.molten = moltenOpen;
-    st.marketStatus.coin = coinOpen;
-    if (src.id === currentSource) processMarketStatus(!moltenOpen, !coinOpen);
-    priceChanged = true;
-  }
-
-  // ۲. آیتم‌های طلا (آبشده/مثقال، گرم)
-  const moltenItems = features.molten || [];
-  moltenItems.forEach(item => {
-    const map = resolveMoltenMap(src, item.title);
-    if (!map) return; // ناشناس، نادیده بگیر
-
-    // قیمت به ریال مستقیم از سرور
-    let p_buy = parseFloat(item.buy_price) || 0;
-    let p_sell = parseFloat(item.sell_price) || 0;
-    let b_stat = (item.buy_status === 1 || item.buy_status === true) ? 1 : 0;
-    let s_stat = (item.sell_status === 1 || item.sell_status === true) ? 1 : 0;
-
-    if (setPrice(st, map.buy, map.sell, p_buy, p_sell, b_stat, s_stat)) {
-      priceChanged = true;
-    }
-
-    // گرم ۱۸ عیار از مثقال مشتق می‌شود (فید دیگر «گرم طلا» نمی‌فرستد)؛ رند خرید به بالا / فروش به پایین
-    if (map.buy === 'm_buy') {
-      if (setPrice(st, 'g_buy', 'g_sell', p_buy / GRAM_DIVISOR, p_sell / GRAM_DIVISOR, b_stat, s_stat)) {
-        priceChanged = true;
-      }
-    }
+  // ۲. آیتم‌های طلا و سکه — اول حذف تکراری، بعد اعمال
+  const items = dedupItems([...(features.molten || []), ...(features.coin || [])]);
+  items.forEach(item => {
+    if (applyBoardItem(src, st, item)) priceChanged = true;
   });
 
-  // ۳. آیتم‌های سکه
-  const coinItems = features.coin || [];
-  coinItems.forEach(item => {
-    const map = src.maps.coin[item.title];
-    if (!map) return; // ناشناس، نادیده بگیر (مثلاً طرح قدیم و تاریخ پایین در هاشمی نیک)
+  return priceChanged;
+}
 
-    let p_buy = parseFloat(item.buy_price) || 0;
-    let p_sell = parseFloat(item.sell_price) || 0;
-    let b_stat = (item.buy_status === 1 || item.buy_status === true) ? 1 : 0;
-    let s_stat = (item.sell_status === 1 || item.sell_status === true) ? 1 : 0;
+// پردازش پکت prices_updated (هاشمی نیک از ۲۰۲۶-۱۲-۱۰ به‌جای home_data این را می‌فرستد):
+// قیمت‌ها از data.currencies[] خوانده می‌شوند و از همان مسیر اعمال home_data می‌گذرند؛
+// data.category_prices[] و global_prices هرگز خوانده نمی‌شوند.
+// پرچم‌ها اینجا عددی‌اند (۱/۰) و readTradeFlag آن‌ها را می‌پذیرد.
+function handlePricesUpdated(src, msgData) {
+  const st = states[src.id];
+  let priceChanged = false;
 
-    if (setPrice(st, map.buy, map.sell, p_buy, p_sell, b_stat, s_stat)) {
-      priceChanged = true;
-    }
+  if (applyMarketFlags(src, st, msgData, undefined)) priceChanged = true;
+
+  const currencies = Array.isArray(msgData?.currencies) ? msgData.currencies : [];
+  dedupItems(currencies).forEach(item => {
+    if (applyBoardItem(src, st, item)) priceChanged = true;
   });
 
   return priceChanged;
@@ -393,7 +501,7 @@ function handleHomeData(src, features, msgData) {
 // پردازش پکت instant_molten_price_updated (لحظه‌ای - فقط گرم)
 function handleInstantMolten(src, m) {
   const st = states[src.id];
-  const map = resolveMoltenMap(src, m.title);
+  const map = resolveItemMap(src, m);
   if (!map) return false;
 
   let p_buy = parseFloat(m.buy_price) || 0;
